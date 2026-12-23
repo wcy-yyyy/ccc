@@ -38,6 +38,7 @@ def health():
     return {"status": "ok"}
 
 
-from app.routers import auth  # noqa: E402
+from app.routers import auth, chats  # noqa: E402
 
 app.include_router(auth.router)
+app.include_router(chats.router)
