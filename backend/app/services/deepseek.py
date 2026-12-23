@@ -1,0 +1,81 @@
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+
+from openai import AsyncOpenAI
+
+from app.config import get_settings
+
+
+@dataclass
+class StreamDelta:
+    content: str | None
+    reasoning_content: str | None
+    usage: dict | None = None
+
+
+class DeepSeekError(Exception):
+    pass
+
+
+def build_messages(history: list[tuple[str, str]], content: str) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    for role, text in history:
+        if role == "assistant" and text == "":
+            continue
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"] += "\n\n" + text
+        else:
+            messages.append({"role": role, "content": text})
+    if messages and messages[-1]["role"] == "user":
+        messages[-1]["content"] += "\n\n" + content
+    else:
+        messages.append({"role": "user", "content": content})
+    return messages
+
+
+async def open_stream(
+    messages: list[dict[str, str]], model: str, thinking: bool
+) -> AsyncIterator[StreamDelta]:
+    settings = get_settings()
+    client = AsyncOpenAI(
+        api_key=settings.deepseek_api_key,
+        base_url=settings.deepseek_base_url,
+    )
+    kwargs: dict = {}
+    if thinking:
+        kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+        kwargs["reasoning_effort"] = "high"
+    else:
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+
+    try:
+        raw = await client.chat.completions.create(
+            model=model, messages=messages, stream=True, **kwargs
+        )
+    except Exception as exc:
+        raise DeepSeekError(str(exc)) from exc
+
+    async def generator() -> AsyncIterator[StreamDelta]:
+        try:
+            async for chunk in raw:
+                usage = getattr(chunk, "usage", None)
+                usage_dict = usage.model_dump() if usage is not None else None
+                choices = getattr(chunk, "choices", None) or []
+                content = reasoning = None
+                if choices:
+                    delta = choices[0].delta
+                    content = getattr(delta, "content", None)
+                    reasoning = getattr(delta, "reasoning_content", None)
+                if content or reasoning or usage_dict:
+                    yield StreamDelta(content or None, reasoning or None, usage_dict)
+        except Exception as exc:
+            raise DeepSeekError(str(exc)) from exc
+        finally:
+            close = getattr(raw, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:
+                    pass
+
+    return generator()

@@ -1,13 +1,27 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db
-from app.models import Chat, User, utcnow
-from app.schemas import ChatCreate, ChatDetail, ChatOut, ChatUpdate
+from app.models import Chat, Message, User, utcnow
+from app.schemas import (
+    ChatCreate,
+    ChatDetail,
+    ChatOut,
+    ChatUpdate,
+    SendMessageRequest,
+)
 from app.security import get_current_user
+from app.services import deepseek
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def get_owned_chat(chat_id: int, user: User, db: Session) -> Chat:
@@ -64,3 +78,100 @@ def delete_chat(chat_id: int, user: User = Depends(get_current_user), db: Sessio
     db.delete(chat)
     db.commit()
     return Response(status_code=204)
+
+
+@router.post("/{chat_id}/messages")
+async def send_message(
+    chat_id: int,
+    body: SendMessageRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    chat = get_owned_chat(chat_id, user, db)
+    history = [(m.role, m.content) for m in chat.messages]
+    is_first_user = not any(m.role == "user" for m in chat.messages)
+    messages = deepseek.build_messages(history, body.content)
+
+    try:
+        stream = await deepseek.open_stream(messages, body.model, body.thinking)
+    except deepseek.DeepSeekError:
+        raise HTTPException(status_code=502, detail="DeepSeek 服务调用失败，请稍后重试")
+
+    db.add(Message(chat_id=chat.id, role="user", content=body.content))
+    if chat.title == "新对话" and is_first_user:
+        chat.title = body.content.strip()[:20] or "新对话"
+    chat.updated_at = utcnow()
+    db.commit()
+    chat_title = chat.title
+    target_chat_id = chat.id
+
+    async def event_stream():
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        usage = None
+        error_message = None
+        try:
+            async for delta in stream:
+                if await request.is_disconnected():
+                    break
+                if delta.usage is not None:
+                    usage = delta.usage
+                if delta.reasoning_content:
+                    reasoning_parts.append(delta.reasoning_content)
+                    yield _sse("reasoning", {"content": delta.reasoning_content})
+                if delta.content:
+                    content_parts.append(delta.content)
+                    yield _sse("delta", {"content": delta.content})
+        except deepseek.DeepSeekError as exc:
+            error_message = str(exc) or "DeepSeek 服务异常"
+        except Exception:
+            error_message = "上游连接中断"
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:
+                    pass
+
+        content = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
+        message_id = None
+        with SessionLocal() as session:
+            row = session.get(Chat, target_chat_id)
+            if row is not None:
+                row.updated_at = utcnow()
+            if content or reasoning:
+                msg = Message(
+                    chat_id=target_chat_id,
+                    role="assistant",
+                    content=content,
+                    reasoning_content=reasoning or None,
+                    model=body.model,
+                )
+                session.add(msg)
+                session.commit()
+                session.refresh(msg)
+                message_id = msg.id
+            else:
+                session.commit()
+
+        if error_message is not None:
+            yield _sse("error", {"message": error_message})
+        elif message_id is not None:
+            yield _sse(
+                "done",
+                {
+                    "message_id": message_id,
+                    "chat_id": target_chat_id,
+                    "title": chat_title,
+                    "usage": usage,
+                },
+            )
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

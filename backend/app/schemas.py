@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
@@ -56,3 +57,16 @@ class MessageOut(BaseModel):
 
 class ChatDetail(ChatOut):
     messages: list[MessageOut]
+
+
+class SendMessageRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=20000)
+    model: Literal["deepseek-v4-flash", "deepseek-v4-pro"]
+    thinking: bool
+
+    @field_validator("content")
+    @classmethod
+    def content_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("消息内容不能为空")
+        return v
