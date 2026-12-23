@@ -122,6 +122,7 @@ def test_pre_stream_failure_502_and_nothing_saved(client, monkeypatch):
         json={"content": "hi", "model": "deepseek-v4-flash", "thinking": False},
     )
     assert r.status_code == 502
+    assert r.json()["detail"] == "bad key"
     detail = client.get(f"/api/chats/{cid}", headers=h).json()
     assert detail["messages"] == []
     assert detail["title"] == "新对话"
