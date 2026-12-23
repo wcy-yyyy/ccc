@@ -36,3 +36,8 @@ async def validation_exception_handler(_: Request, exc: RequestValidationError):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+from app.routers import auth  # noqa: E402
+
+app.include_router(auth.router)
