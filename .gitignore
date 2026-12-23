@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# Env
+.env
+backend/.env
+frontend/.env
+
+# Scratch
+.superpowers/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
