@@ -121,8 +121,8 @@ async def send_message(
 
     try:
         stream = await deepseek.open_stream(messages, body.model, body.thinking)
-    except deepseek.DeepSeekError:
-        raise HTTPException(status_code=502, detail="DeepSeek 服务调用失败，请稍后重试")
+    except deepseek.DeepSeekError as exc:
+        raise HTTPException(status_code=502, detail=str(exc) or "DeepSeek 服务调用失败，请稍后重试")
 
     db.add(Message(chat_id=chat.id, role="user", content=body.content))
     if chat.title == "新对话" and is_first_user:

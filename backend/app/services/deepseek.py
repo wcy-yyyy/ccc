@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AuthenticationError
 
 from app.config import get_settings
 
@@ -52,8 +52,12 @@ async def open_stream(
         raw = await client.chat.completions.create(
             model=model, messages=messages, stream=True, **kwargs
         )
+    except AuthenticationError as exc:
+        raise DeepSeekError(
+            "DeepSeek API Key 无效或未配置，请检查 backend/.env 中的 DEEPSEEK_API_KEY"
+        ) from exc
     except Exception as exc:
-        raise DeepSeekError(str(exc)) from exc
+        raise DeepSeekError("DeepSeek 服务调用失败，请稍后重试") from exc
 
     async def generator() -> AsyncIterator[StreamDelta]:
         try:
