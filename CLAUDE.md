@@ -94,7 +94,7 @@ docker compose down            # 停止（-v 会清空数据库卷）
 
 ## Git 分支规范
 
-- 远程仓库：`https://github.com/wcy-yyyy/wcyyyyyy`
+- 远程仓库：`git@github.com:wcy-yyyy/ccc.git`
 - `main`（主分支）：稳定可发布版本，远程受保护，禁止直接推送/删除，只能通过 PR 合并。
 - `dev`（集成分支）：汇总所有功能开发成果，是新建功能分支的基线。
 - `feature/<名称>`（功能分支）：所有开发任务都必须从最新 `dev` 切出，在 feature 分支上开发和测试，完成后 `--no-ff` 合回 `dev` 并删除该分支。提交信息使用 `feat(scope): ...` / `fix(scope): ...` / `docs: ...` 风格。
