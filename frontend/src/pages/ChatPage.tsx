@@ -26,6 +26,7 @@ export default function ChatPage() {
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [streamingMessageId, setStreamingMessageId] = useState<number | null>(null)
+  const [creating, setCreating] = useState(false)
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [model, setModel] = useState('deepseek-v4-flash')
@@ -34,6 +35,7 @@ export default function ChatPage() {
   const abortRef = useRef<AbortController | null>(null)
   const pendingNewChatRef = useRef<number | null>(null)
   const activeIdRef = useRef<number | null>(null)
+  const sendingRef = useRef(false)
 
   useEffect(() => {
     activeIdRef.current = activeId
@@ -47,9 +49,11 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (idParam === undefined) {
+      activeIdRef.current = null
       setActiveId(null)
       setMessages([])
       setError(null)
+      setLoadingMessages(false)
       return
     }
     const id = Number(idParam)
@@ -57,21 +61,25 @@ export default function ChatPage() {
       navigate('/chat', { replace: true })
       return
     }
+    activeIdRef.current = id
     setActiveId(id)
     if (pendingNewChatRef.current === id) {
       pendingNewChatRef.current = null
       return
     }
+    let cancelled = false
     setLoadingMessages(true)
     setError(null)
     getChat(id)
       .then((detail) => {
+        if (cancelled || activeIdRef.current !== id) return
         setMessages(detail.messages)
         setChats((prev) =>
           prev.map((c) => (c.id === id ? { ...c, title: detail.title, updated_at: detail.updated_at } : c)),
         )
       })
       .catch((err) => {
+        if (cancelled || activeIdRef.current !== id) return
         if (err instanceof ApiError && err.status === 404) {
           navigate('/chat', { replace: true })
           setChats((prev) => prev.filter((c) => c.id !== id))
@@ -79,7 +87,12 @@ export default function ChatPage() {
         }
         setError(err instanceof ApiError ? err.message : '加载会话失败')
       })
-      .finally(() => setLoadingMessages(false))
+      .finally(() => {
+        if (!cancelled && activeIdRef.current === id) setLoadingMessages(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [idParam, navigate])
 
   const handleNew = useCallback(() => {
@@ -135,107 +148,115 @@ export default function ChatPage() {
 
   async function handleSend() {
     const text = input.trim()
-    if (!text || streaming) return
+    if (!text || streaming || sendingRef.current) return
+    sendingRef.current = true
     setError(null)
     setInput('')
 
-    let chatId = activeId
-    if (chatId === null) {
-      try {
-        const chat = await createChat()
-        chatId = chat.id
-        setChats((prev) => [chat, ...prev])
-        pendingNewChatRef.current = chat.id
-        setActiveId(chat.id)
-        activeIdRef.current = chat.id
-        navigate(`/chat/${chat.id}`, { replace: true })
-      } catch (err) {
-        setInput(text)
-        setError(err instanceof ApiError ? err.message : '创建会话失败')
-        return
-      }
-    }
-
-    const now = new Date().toISOString()
-    const userId = -Date.now()
-    const assistantId = userId - 1
-    const userMsg: Message = {
-      id: userId,
-      role: 'user',
-      content: text,
-      reasoning_content: null,
-      model: null,
-      created_at: now,
-    }
-    const assistantMsg: Message = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      reasoning_content: null,
-      model,
-      created_at: now,
-    }
-    setMessages((prev) => [...prev, userMsg, assistantMsg])
-    setStreaming(true)
-    setStreamingMessageId(assistantId)
-
-    const controller = new AbortController()
-    abortRef.current = controller
-
     try {
-      await sendMessageStream(
-        chatId,
-        { content: text, model, thinking },
-        (event) => {
-          if (activeIdRef.current !== chatId) return
-          if (event.type === 'delta' || event.type === 'reasoning') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      content: event.type === 'delta' ? m.content + event.content : m.content,
-                      reasoning_content:
-                        event.type === 'reasoning'
-                          ? (m.reasoning_content ?? '') + event.content
-                          : m.reasoning_content,
-                    }
-                  : m,
-              ),
-            )
-          } else if (event.type === 'done') {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, id: event.message_id } : m)),
-            )
-            setStreamingMessageId(event.message_id)
-            setChats((prev) =>
-              prev.map((c) =>
-                c.id === event.chat_id
-                  ? { ...c, title: event.title, updated_at: new Date().toISOString() }
-                  : c,
-              ),
-            )
-          } else if (event.type === 'error') {
-            setError(event.message)
-          }
-        },
-        controller.signal,
-      )
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        // 用户主动停止：保留已生成内容
-      } else if (err instanceof ApiError) {
-        setError(err.message)
-        setInput(text)
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId && m.id !== userId))
-      } else {
-        setError('发送失败，请稍后重试')
-        setInput(text)
+      let chatId = activeId
+      if (chatId === null) {
+        setCreating(true)
+        try {
+          const chat = await createChat()
+          chatId = chat.id
+          setChats((prev) => [chat, ...prev])
+          pendingNewChatRef.current = chat.id
+          setActiveId(chat.id)
+          activeIdRef.current = chat.id
+          navigate(`/chat/${chat.id}`, { replace: true })
+        } catch (err) {
+          setInput(text)
+          setError(err instanceof ApiError ? err.message : '创建会话失败')
+          return
+        } finally {
+          setCreating(false)
+        }
+      }
+
+      const now = new Date().toISOString()
+      const userId = -Date.now()
+      const assistantId = userId - 1
+      const userMsg: Message = {
+        id: userId,
+        role: 'user',
+        content: text,
+        reasoning_content: null,
+        model: null,
+        created_at: now,
+      }
+      const assistantMsg: Message = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        reasoning_content: null,
+        model,
+        created_at: now,
+      }
+      setMessages((prev) => [...prev, userMsg, assistantMsg])
+      setStreaming(true)
+      setStreamingMessageId(assistantId)
+
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      try {
+        await sendMessageStream(
+          chatId,
+          { content: text, model, thinking },
+          (event) => {
+            if (activeIdRef.current !== chatId) return
+            if (event.type === 'delta' || event.type === 'reasoning') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        content: event.type === 'delta' ? m.content + event.content : m.content,
+                        reasoning_content:
+                          event.type === 'reasoning'
+                            ? (m.reasoning_content ?? '') + event.content
+                            : m.reasoning_content,
+                      }
+                    : m,
+                ),
+              )
+            } else if (event.type === 'done') {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, id: event.message_id } : m)),
+              )
+              setStreamingMessageId(event.message_id)
+              setChats((prev) =>
+                prev.map((c) =>
+                  c.id === event.chat_id
+                    ? { ...c, title: event.title, updated_at: new Date().toISOString() }
+                    : c,
+                ),
+              )
+            } else if (event.type === 'error') {
+              setError(event.message)
+            }
+          },
+          controller.signal,
+        )
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          // 用户主动停止：保留已生成内容
+        } else if (err instanceof ApiError) {
+          setError(err.message)
+          setInput(text)
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId && m.id !== userId))
+        } else {
+          setError('发送失败，请稍后重试')
+          setInput(text)
+        }
+      } finally {
+        setStreaming(false)
+        setStreamingMessageId(null)
+        abortRef.current = null
       }
     } finally {
-      setStreaming(false)
-      setStreamingMessageId(null)
-      abortRef.current = null
+      sendingRef.current = false
     }
   }
 
@@ -251,7 +272,7 @@ export default function ChatPage() {
         chats={chats}
         activeId={activeId}
         username={user?.username ?? ''}
-        busy={streaming}
+        busy={streaming || creating}
         onNew={handleNew}
         onSelect={handleSelect}
         onRename={handleRename}
@@ -283,7 +304,7 @@ export default function ChatPage() {
         <Composer
           value={input}
           onChange={setInput}
-          disabled={loadingMessages}
+          disabled={loadingMessages || creating}
           streaming={streaming}
           model={model}
           thinking={thinking}
