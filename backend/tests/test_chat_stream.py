@@ -96,7 +96,9 @@ def test_stream_happy_path(client, monkeypatch):
     assert done["message_id"] is not None
     assert captured["model"] == "deepseek-v4-flash"
     assert captured["thinking"] is True
-    assert captured["messages"] == [{"role": "user", "content": text}]
+    assert captured["messages"][0]["role"] == "system"
+    assert "今天是" in captured["messages"][0]["content"]
+    assert captured["messages"][1:] == [{"role": "user", "content": text}]
 
     detail = client.get(f"/api/chats/{cid}", headers=h).json()
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
@@ -212,7 +214,8 @@ def test_history_is_merged_for_second_message(client, monkeypatch):
     body = {"model": "deepseek-v4-flash", "thinking": False}
     client.post(f"/api/chats/{cid}/messages", headers=h, json={**body, "content": "问1"})
     client.post(f"/api/chats/{cid}/messages", headers=h, json={**body, "content": "问2"})
-    assert calls[1] == [
+    assert calls[1][0]["role"] == "system"
+    assert calls[1][1:] == [
         {"role": "user", "content": "问1"},
         {"role": "assistant", "content": "回答"},
         {"role": "user", "content": "问2"},
@@ -305,3 +308,15 @@ async def test_client_disconnect_saves_partial(client, monkeypatch):
         rows = s.query(Message).filter_by(chat_id=cid).order_by(Message.id).all()
         assert [m.role for m in rows] == ["user", "assistant"]
         assert rows[1].content == "部分内容"
+
+
+def test_current_date_prompt():
+    from datetime import datetime, timedelta, timezone
+
+    from app.services.deepseek import current_date_prompt
+
+    now = datetime(2026, 12, 23, 10, 0, tzinfo=timezone(timedelta(hours=8)))
+    assert current_date_prompt(now) == (
+        "今天是 2026 年 12 月 23 日，星期三（北京时间）。"
+        "回答涉及日期、时间的问题时请以此为准。"
+    )

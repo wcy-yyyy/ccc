@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from openai import AsyncOpenAI, AuthenticationError
 
@@ -15,6 +16,16 @@ class StreamDelta:
 
 class DeepSeekError(Exception):
     pass
+
+
+def current_date_prompt(now: datetime | None = None) -> str:
+    """模型自身不知道当前日期，每次请求注入北京时间日期作为系统提示。"""
+    now = now or datetime.now(timezone(timedelta(hours=8)))
+    weekdays = "一二三四五六日"
+    return (
+        f"今天是 {now.year} 年 {now.month} 月 {now.day} 日，星期{weekdays[now.weekday()]}（北京时间）。"
+        "回答涉及日期、时间的问题时请以此为准。"
+    )
 
 
 def build_messages(history: list[tuple[str, str]], content: str) -> list[dict[str, str]]:
