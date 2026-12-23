@@ -117,7 +117,10 @@ async def send_message(
     chat = get_owned_chat(chat_id, user, db)
     history = [(m.role, m.content) for m in chat.messages]
     is_first_user = not any(m.role == "user" for m in chat.messages)
-    messages = deepseek.build_messages(history, body.content)
+    messages = [
+        {"role": "system", "content": deepseek.current_date_prompt()},
+        *deepseek.build_messages(history, body.content),
+    ]
 
     try:
         stream = await deepseek.open_stream(messages, body.model, body.thinking)
