@@ -22,6 +22,11 @@ engine = create_engine(
 TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
+@pytest.fixture(scope="session")
+def anyio_backend():
+    return "asyncio"
+
+
 @pytest.fixture(autouse=True)
 def _reset_db():
     Base.metadata.drop_all(engine)

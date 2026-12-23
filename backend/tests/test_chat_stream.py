@@ -1,5 +1,8 @@
 import json
 
+import anyio
+import pytest
+
 
 def register(client, name="alice"):
     r = client.post("/api/auth/register", json={"username": name, "password": "secret123"})
@@ -213,3 +216,91 @@ def test_history_is_merged_for_second_message(client, monkeypatch):
         {"role": "assistant", "content": "回答"},
         {"role": "user", "content": "问2"},
     ]
+
+
+@pytest.mark.anyio
+async def test_client_disconnect_saves_partial(client, monkeypatch):
+    from fastapi import FastAPI
+
+    from app.database import get_db
+    from app.models import Message
+    from app.routers import auth, chats
+    from app.services.deepseek import StreamDelta
+    from tests.conftest import TestingSessionLocal
+
+    h = register(client)
+    cid = make_chat(client, h)
+    token = h["Authorization"].split(" ", 1)[1]
+
+    first_delta = anyio.Event()
+
+    class BlockingStream:
+        async def __aiter__(self):
+            yield StreamDelta("部分内容", None)
+            first_delta.set()
+            await anyio.Event().wait()
+
+        async def aclose(self):
+            pass
+
+    async def fake_open(*args, **kwargs):
+        return BlockingStream()
+
+    monkeypatch.setattr(chats.deepseek, "open_stream", fake_open)
+    monkeypatch.setattr(chats, "SessionLocal", TestingSessionLocal)
+
+    app2 = FastAPI()
+    app2.include_router(auth.router)
+    app2.include_router(chats.router)
+
+    def override_get_db():
+        with TestingSessionLocal() as s:
+            yield s
+
+    app2.dependency_overrides[get_db] = override_get_db
+
+    body = json.dumps(
+        {"content": "hi", "model": "deepseek-v4-flash", "thinking": False}
+    ).encode()
+    body_sent = False
+
+    async def receive():
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await first_delta.wait()
+        await anyio.sleep(0.05)
+        return {"type": "http.disconnect"}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    path = f"/api/chats/{cid}/messages"
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/json"),
+            (b"authorization", f"Bearer {token}".encode()),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    }
+    with anyio.fail_after(5):
+        await app2(scope, receive, send)
+
+    with TestingSessionLocal() as s:
+        rows = s.query(Message).filter_by(chat_id=cid).order_by(Message.id).all()
+        assert [m.role for m in rows] == ["user", "assistant"]
+        assert rows[1].content == "部分内容"
